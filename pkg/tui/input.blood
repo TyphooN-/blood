@@ -395,7 +395,10 @@ priv fn move_vertical(mut s: TextInputState, up: bool) -> bool {
 /// Deletes the grapheme cluster before the caret.
 priv fn backspace(mut s: TextInputState) -> bool {
     let p = sync_caret(mut s)
-    if p == 0 { s.last_edit = .None; return false }
+    if p == 0 {
+        s.last_edit = .None
+        return false
+    }
     let q = std.text.prev_grapheme(s.cache, p)
     input_replace(mut s, q, p, "")
 }
@@ -420,7 +423,10 @@ priv fn kill_to_end(mut s: TextInputState) -> bool {
     } else {
         ce
     }
-    if end <= p { s.last_edit = .None; return false }
+    if end <= p {
+        s.last_edit = .None
+        return false
+    }
     input_replace(mut s, end, p, "")
 }
 
@@ -428,7 +434,10 @@ priv fn kill_to_end(mut s: TextInputState) -> bool {
 priv fn kill_to_start(mut s: TextInputState) -> bool {
     let p = sync_caret(mut s)
     let start = input_line_start(s.cache, p)
-    if start >= p { s.last_edit = .None; return false }
+    if start >= p {
+        s.last_edit = .None
+        return false
+    }
     input_replace(mut s, start, p, "")
 }
 
@@ -436,7 +445,10 @@ priv fn kill_to_start(mut s: TextInputState) -> bool {
 priv fn kill_word(mut s: TextInputState) -> bool {
     let p = sync_caret(mut s)
     let target = prev_word(s.cache, p)
-    if target >= p { s.last_edit = .None; return false }
+    if target >= p {
+        s.last_edit = .None
+        return false
+    }
     input_replace(mut s, target, p, "")
 }
 
@@ -541,7 +553,7 @@ pub fn TextInputState.handle_key(mut s: TextInputState, key: KeyEvent) -> InputA
     let KeyEvent { code, mods, kind } = key
     if kind == terminal.KEY_RELEASE { return InputAction.None }
     if code == terminal.KEY_ESCAPE {
-        if (mods & tui.engine.KEY_MOD_MASK) != 0 { return InputAction.None }
+        if (mods & ui.tokens.KEY_MOD_MASK) != 0 { return InputAction.None }
         return InputAction.Cancel
     }
     // Note: `ti_control` in `pkg/terminal/input.blood` decodes legacy LF (0x0A) as Ctrl-J
@@ -557,7 +569,7 @@ pub fn TextInputState.handle_key(mut s: TextInputState, key: KeyEvent) -> InputA
         return input_action(s.insert("\n"))
     }
     if code == terminal.KEY_ENTER {
-        if (mods & (tui.engine.KEY_MOD_MASK & ~(terminal.MOD_SHIFT | terminal.MOD_ALT))) != 0 { return InputAction.None }
+        if (mods & (ui.tokens.KEY_MOD_MASK & ~(terminal.MOD_SHIFT | terminal.MOD_ALT))) != 0 { return InputAction.None }
         if !s.multiline { return InputAction.Submit }
         if (mods & (terminal.MOD_SHIFT | terminal.MOD_ALT)) != 0 {
             return input_action(s.insert("\n"))
@@ -593,7 +605,7 @@ pub fn TextInputState.handle_key(mut s: TextInputState, key: KeyEvent) -> InputA
     }
     let word_mods = terminal.MOD_ALT | terminal.MOD_CTRL
     if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
-        if (mods & (tui.engine.KEY_MOD_MASK & ~word_mods)) == 0 {
+        if (mods & (ui.tokens.KEY_MOD_MASK & ~word_mods)) == 0 {
             let word_step = (mods & word_mods) != 0
             if code == terminal.KEY_LEFT {
                 move_left(mut s, word_step)
@@ -603,7 +615,7 @@ pub fn TextInputState.handle_key(mut s: TextInputState, key: KeyEvent) -> InputA
         }
         return InputAction.None
     }
-    let plain = (mods & tui.engine.KEY_MOD_MASK) == 0
+    let plain = (mods & ui.tokens.KEY_MOD_MASK) == 0
     if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
         if plain && s.multiline { let _ = move_vertical(mut s, code == terminal.KEY_UP) }
         return InputAction.None

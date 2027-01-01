@@ -867,12 +867,11 @@ typedef struct LinuxShell {
     int mu;
     UiImeBuf ime_preedit;
     UiImeCommitQueue ime_commits;
-    bool ti_pending_preedit;
-    bool ti_pending_commit;
-    bool ti_commit_failed;
+    struct wl_surface *wl_surf;
+    bool ti_entered, ti_enabled, ti_pending_preedit, ti_preedit_failed, ti_pending_commit, ti_commit_failed;
+    UiImeCursor ti_cursor;
     UiImeBuf ti_preedit_pend;
-    int32_t ti_preedit_pend_begin;
-    int32_t ti_preedit_pend_end;
+    int32_t ti_preedit_pend_begin, ti_preedit_pend_end;
     UiImeBuf ti_commit_pend;
     HostEvent evs[8];
     uint32_t ev_n;
@@ -882,6 +881,7 @@ typedef struct LinuxShell {
 #define pthread_mutex_lock(m) ((void)(*(m) += 1, g_lock_calls += 1))
 #define pthread_mutex_unlock(m) ((void)(*(m) -= 1))
 static uint64_t mono_ns(void) { return 99u; }
+static uint64_t wayland_apply_ime_cursor(LinuxShell *) { return 1u; }
 
 static bool push_locked(LinuxShell *s, HostEvent ev) {
     if (s->inbox_full || s->ev_n >= 8u) return false;
@@ -904,7 +904,7 @@ static bool preedit_is(const LinuxShell *s, const char *want) {
 
 static bool pending_cleared(const LinuxShell *s) {
     return !s->ti_pending_commit && !s->ti_commit_failed && s->ti_commit_pend.len == 0u &&
-           !s->ti_pending_preedit && s->ti_preedit_pend.len == 0u &&
+           !s->ti_pending_preedit && !s->ti_preedit_failed && s->ti_preedit_pend.len == 0u &&
            s->ti_preedit_pend_begin == 0 && s->ti_preedit_pend_end == 0;
 }
 
@@ -4009,8 +4009,7 @@ test "Linux host wake pipe drains before clearing, drops write-only IME fields, 
         let after_clr: str = dw[clr_pos..dw.len].clone()
         assert !after_clr.contains("read(")
 
-        // 2. Write-only IME fields and assignments stay removed.
-        assert !sh_h.contains("ti_entered") && !wl.contains("ti_entered")
+        // 2. Write-only ime_cursor field stays removed (ti_entered/ti_cursor drive Wayland replay).
         assert !sh_h.contains("ime_cursor;") && !c.contains("->ime_cursor") && !wl.contains("->ime_cursor")
 
         // 3. wgpu_linux.c measures with exact 1/64-point / quarter-pixel helpers matching text_linux.c.
@@ -4848,6 +4847,39 @@ int main(void) {
     if (!ui_inbox_is_never_drop(UI_EV_REOPEN) || ui_inbox_evict_rank(mk(UI_EV_REOPEN, 0u)) != 0u) return 48;
     if (!ui_inbox_is_never_drop(UI_EV_HIDDEN) || ui_inbox_evict_rank(mk(UI_EV_HIDDEN, 0u)) != 0u) return 54;
     if (!ui_inbox_is_never_drop(UI_EV_ALERT) || ui_inbox_evict_rank(mk(UI_EV_ALERT, 0u)) != 0u) return 55;
+    for (uint32_t p = 0u; p <= 6u; p++) {
+        bool term = (p == UI_WHEEL_PHASE_ENDED || p == UI_WHEEL_PHASE_CANCELLED);
+        uint32_t want = term ? 4u : 1u;
+        uint32_t gm = (p << UI_WHEEL_PHASE_SHIFT) | UI_WHEEL_PRECISE | 0x5u;
+        uint32_t mm = (p << UI_WHEEL_MOMENTUM_SHIFT) | UI_WHEEL_PRECISE | 0xau;
+        if (ui_inbox_is_terminal_scroll(gm) != term || ui_inbox_evict_rank(mk(UI_INBOX_EV_SCROLL, gm)) != want) return 60;
+        if (ui_inbox_is_terminal_scroll(mm) != term || ui_inbox_evict_rank(mk(UI_INBOX_EV_SCROLL, mm)) != want) return 61;
+    }
+    uint32_t m_end = (UI_WHEEL_PHASE_ENDED << UI_WHEEL_PHASE_SHIFT) | UI_WHEEL_PRECISE;
+    uint32_t m_mcancel = (UI_WHEEL_PHASE_CANCELLED << UI_WHEEL_MOMENTUM_SHIFT) | UI_WHEEL_PRECISE;
+    uint32_t m_chg = (UI_WHEEL_PHASE_CHANGED << UI_WHEEL_PHASE_SHIFT) | UI_WHEEL_PRECISE;
+    HostEvent sr[8] = { 0 };
+    sr[0] = mk_ab(UI_INBOX_EV_SCROLL, m_end, 101);
+    sr[1] = mk_ab(UI_EV_MODS, 0u, 102);
+    sr[2] = mk_ab(UI_INBOX_EV_KEY, 0u, 103);
+    sr[3] = mk_ab(UI_INBOX_EV_SCROLL, m_chg, 104);
+    sr[4] = mk_ab(UI_EV_COMMIT, 0u, 105);
+    sr[5] = mk_ab(UI_INBOX_EV_SCROLL, m_mcancel, 106);
+    uint32_t st = 6u;
+    int32_t want_surv[5][5] = {
+        { 101, 102, 103, 105, 106 },
+        { 101, 102, 105, 106, 0 },
+        { 101, 105, 106, 0, 0 },
+        { 105, 106, 0, 0, 0 },
+        { 105, 0, 0, 0, 0 },
+    };
+    for (uint32_t i = 0u; i < 5u; i++) {
+        if (!ui_inbox_evict_one(sr, 8u, 0u, &st) || st != 5u - i) return 62 + (int)i;
+        for (uint32_t j = 0u; j < st; j++) {
+            if (sr[j].a != want_surv[i][j]) return 67;
+        }
+    }
+    if (ui_inbox_evict_one(sr, 8u, 0u, &st) || st != 1u || sr[0].a != 105) return 68;
     bool pending = false;
     uint32_t pending_mods = 0u;
     uint64_t pending_ns = 0u;
@@ -6039,9 +6071,7 @@ typedef struct LinuxShell {
     UiLinuxA11y *a11y;
     UiImeBuf ime_preedit;
     UiImeCommitQueue ime_commits;
-    bool ti_pending_preedit;
-    bool ti_pending_commit;
-    bool ti_commit_failed;
+    bool ti_pending_preedit, ti_preedit_failed, ti_pending_commit, ti_commit_failed;
     UiImeBuf ti_preedit_pend;
     int32_t ti_preedit_pend_begin;
     int32_t ti_preedit_pend_end;
@@ -6259,7 +6289,7 @@ static void seed_mutation_sentinels(void) {
     (void)ui_ime_buf_set(&g_s.ime_preedit, (const uint8_t *)"xyz", 3u);
     (void)ui_ime_commit_queue_push(&g_s.ime_commits, (const uint8_t *)"a", 1u);
     (void)ui_ime_commit_queue_push(&g_s.ime_commits, (const uint8_t *)"b", 1u);
-    g_s.ti_pending_preedit = true;
+    g_s.ti_pending_preedit = true; g_s.ti_preedit_failed = true;
     g_s.ti_pending_commit = true;
     g_s.ti_commit_failed = true;
     g_s.ti_preedit_pend_begin = 1;
@@ -6271,7 +6301,7 @@ static bool sentinels_untouched(void) {
     return !g_s.custom_headless && g_s.repaint_pending && g_s.repaint_turn == 3u &&
            g_s.rep_active && g_s.ime_preedit.len == 3u &&
            ui_ime_buf_data(&g_s.ime_preedit)[0] == 'x' && g_s.ime_commits.count == 2u &&
-           g_s.ti_pending_preedit && g_s.ti_pending_commit && g_s.ti_commit_failed &&
+           g_s.ti_pending_preedit && g_s.ti_preedit_failed && g_s.ti_pending_commit && g_s.ti_commit_failed &&
            g_s.ti_preedit_pend_begin == 1 && g_s.ti_preedit_pend_end == 3 &&
            g_s.ti_preedit_pend.len == 4u && g_s.ti_commit_pend.len == 5u;
 }
@@ -6368,7 +6398,7 @@ int main(void) {
     if (g_reset_fd_calls != 1 || g_wake_calls != 1) return 34;
     if (!g_s.custom_headless || g_s.rep_active || g_s.ime_preedit.len != 0u ||
         ui_ime_buf_data(&g_s.ime_preedit)[0] != '\0' ||
-        g_s.ime_commits.count != 0u || g_s.ti_pending_preedit || g_s.ti_pending_commit ||
+        g_s.ime_commits.count != 0u || g_s.ti_pending_preedit || g_s.ti_preedit_failed || g_s.ti_pending_commit ||
         g_s.ti_commit_failed || g_s.ti_preedit_pend_begin != 0 ||
         g_s.ti_preedit_pend_end != 0 ||
         g_s.ti_preedit_pend.len != 0u || g_s.ti_commit_pend.len != 0u ||
