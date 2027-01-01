@@ -1,8 +1,12 @@
 #!/bin/sh
 # tools/build-linux-compiler-release.sh — build, package and gate a Linux Blood compiler
-# release archive (linux-x86_64 or cross-compiled linux-arm64) from this checkout.
+# release archive (native x86-64 or cross-compiled arm64) from this checkout.
 #
-#   tools/build-linux-compiler-release.sh [--target linux-x86_64|linux-arm64] <seed-blood-bin> <almalinux8-sysroot> <out-dir>
+#   tools/build-linux-compiler-release.sh [--target linux-x86_64|linux-x86_64-baseline|linux-arm64] <seed-blood-bin> <almalinux8-sysroot> <out-dir>
+#
+# linux-x86_64 (default) needs x86-64-v3. For older CPUs use linux-x86_64-baseline;
+# the strict gate needs qemu-x86_64 or qemu-x86_64-static on the build host. Use separate
+# output directories per target: each build writes its own SHA256SUMS.txt.
 #
 # Runs on a Linux x86_64 host that can execute the pinned seed (or host-built) compiler. The new compiler is
 # linked against <almalinux8-sysroot> through a generated BLOOD_CC wrapper plus
@@ -13,7 +17,7 @@
 #   - validate the AlmaLinux 8 glibc 2.28 sysroot and probe the wrapper's link path;
 #   - stage the compiler bootstrap closure via tools/stage-bootstrap-ws.sh
 #     (tools/bootstrap-members.txt) and build blood.drive.main directly with the seed in Release (no --dev):
-#     LLVM -O3, x86-64-v3 (linux-x86_64) or generic (linux-arm64), no DT_RELR, BLOOD_OBJ_CACHE=0, BLOOD_JOBS (2), plus optional ThinLTO (and PGO on linux-x86_64);
+#     LLVM -O3, target CPU as above (generic on arm64), no DT_RELR, BLOOD_OBJ_CACHE=0, BLOOD_JOBS (2), plus optional ThinLTO (and PGO on x86-64);
 #   - build the sealed std-store with the new compiler (blood build --std-store);
 #   - build Release bdev.main (blood-dev) with the new compiler in a minimal workspace and separate
 #     store using the same AlmaLinux 8 sysroot wrapper, and strip it;
@@ -27,7 +31,7 @@
 #
 # Environment:
 #   BLOOD_CLANG        clang to use (default: clang); needs ld.bfd for native non-LTO (or ld.lld for ThinLTO or linux-arm64 cross builds).
-#   BLOOD_RELEASE_LTO  'off' (default) or 'thin' (links via ld.lld; emits x86-64-v3 note on native linux-x86_64 only).
+#   BLOOD_RELEASE_LTO  'off' (default) or 'thin' (links via ld.lld; emits the v3 note only for linux-x86_64).
 #   BLOOD_RELEASE_PGO  '0' (default) or '1' (instrument, train on staged check/show/map/lint/emit-ir/test/lsp, rebuild;
 #                      needs llvm-profdata and clang's libclang_rt.profile runtime; unsupported on linux-arm64 cross builds).
 #   BLOOD_RELEASE_PROFDATA  optional pre-recorded merged .profdata file to reuse when BLOOD_RELEASE_PGO=1,
@@ -202,7 +206,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         --target)
-            [ $# -ge 2 ] || die "--target requires a value (linux-x86_64 or linux-arm64)"
+            [ $# -ge 2 ] || die "--target requires a value (linux-x86_64, linux-x86_64-baseline or linux-arm64)"
             target=$2
             shift 2
             ;;
@@ -227,11 +231,15 @@ done
     exit 2
 }
 case $target in
-    linux-x86_64)
+    linux-x86_64 | linux-x86_64-baseline)
         cross=0
         target_triple=x86_64-unknown-linux-gnu
         gcc_triple=x86_64-redhat-linux
-        blood_cpu=x86-64-v3
+        if [ "$target" = linux-x86_64-baseline ]; then
+            blood_cpu=x86-64
+        else
+            blood_cpu=x86-64-v3
+        fi
         ;;
     linux-arm64)
         cross=1
@@ -240,7 +248,7 @@ case $target in
         blood_cpu=generic
         ;;
     *)
-        die "unsupported --target '$target' (expected linux-x86_64 or linux-arm64)"
+        die "unsupported --target '$target' (expected linux-x86_64, linux-x86_64-baseline or linux-arm64)"
         ;;
 esac
 
@@ -530,6 +538,9 @@ if [ "$cross" = 1 ]; then
     fi
 else
     need strip "install binutils"
+    if [ "$target" = linux-x86_64-baseline ] && ! command -v qemu-x86_64 >/dev/null 2>&1; then
+        need qemu-x86_64-static "install qemu-user for the strict baseline CPU checks"
+    fi
     strip_cmd=strip
     qemu_arm=
     run_sysroot=
@@ -639,7 +650,7 @@ fi
 
 isa_obj=
 isa_lds=
-if [ "$use_lld" = 1 ] && [ "$cross" = 0 ]; then
+if [ "$use_lld" = 1 ] && [ "$blood_cpu" = x86-64-v3 ]; then
     rt_build_x86_64_v3_isa_note "$clang" "$work/cc" "$work/logs/isa-note-build.log"
 fi
 
@@ -756,8 +767,10 @@ while [ $i -lt $n ]; do
   esac
   i=$((i+1))
 done
+if [ "$BLOOD_CPU" = x86-64-v3 ]; then
+  set -- -Wl,-z,x86-64-v3 "$@"
+fi
 exec "$real" --sysroot="$sysroot" --gcc-toolchain="$sysroot/usr" -fuse-ld=bfd \
-  -Wl,-z,x86-64-v3 \
   -Wl,--wrap=posix_spawn_file_actions_addchdir_np \
   "$@" -Wl,-z,nopack-relative-relocs "$compat" -ldl -lpthread
 WRAPPER
@@ -894,7 +907,11 @@ check_probe_no_relr() {
 check_sysroot_probe_elf() {
     if [ "$cross" = 0 ]; then
         readelf -n "$work/tmp/probe" > "$work/tmp/probe.notes" 2>/dev/null || die "readelf -n failed on sysroot probe binary"
-        grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
+        if [ "$blood_cpu" = x86-64-v3 ]; then
+            grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
+        elif grep -Eq 'x86-64-v[234]' "$work/tmp/probe.notes"; then
+            die "sysroot probe binary requires more than baseline x86-64"
+        fi
     fi
     check_probe_no_relr "$work/tmp/probe" "sysroot probe binary"
 }

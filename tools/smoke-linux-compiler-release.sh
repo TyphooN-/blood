@@ -10,6 +10,7 @@
 # closed when the layout, exit status or version is wrong.
 # --compile-run also requires Clang 16+ and ld.lld on PATH, tests and builds a scaffolded hello
 # project with the packaged compiler, and runs the resulting binary, checking its output.
+# A -baseline archive also needs baseline code generation for the test and hello binaries.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -44,17 +45,12 @@ want=${2:-}
 [ -f "$archive" ] || die "no such archive: $archive"
 archive=$(CDPATH='' cd "$(dirname "$archive")" && pwd)/$(basename "$archive") || die "cannot resolve archive path"
 
+base=$(basename "$archive")
 if [ -z "$want" ]; then
-    base=$(basename "$archive")
     case $base in
-        blood-*-linux-x86_64.tar.gz)
+        blood-*-linux-x86_64.tar.gz | blood-*-linux-x86_64-baseline.tar.gz | blood-*-linux-arm64.tar.gz)
             want=${base#blood-}
-            want=${want%-linux-x86_64.tar.gz}
-            [ -n "$want" ] || die "cannot infer version from empty version in '$base'; pass [expected-version]"
-            ;;
-        blood-*-linux-arm64.tar.gz)
-            want=${base#blood-}
-            want=${want%-linux-arm64.tar.gz}
+            want=${want%-linux-*.tar.gz}
             [ -n "$want" ] || die "cannot infer version from empty version in '$base'; pass [expected-version]"
             ;;
         blood-*.tar.gz)
@@ -186,15 +182,19 @@ if [ "$compile_run" = 1 ]; then
 
     mkdir -p "$work/project" || die "cannot create native smoke project"
     native_log=$work/native.log
-    if ! (cd "$work/project" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/blood" new hello) > "$native_log" 2>&1; then
+    set -- env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp"
+    case $base in
+        blood-*-linux-x86_64-baseline.tar.gz) set -- "$@" BLOOD_CPU=x86-64 ;;
+    esac
+    if ! (cd "$work/project" && "$@" "$work/blood" new hello) > "$native_log" 2>&1; then
         cat "$native_log" >&2
         die "packaged blood new hello failed"
     fi
-    if ! (cd "$work/project/hello" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/blood" test) >> "$native_log" 2>&1; then
+    if ! (cd "$work/project/hello" && "$@" "$work/blood" test) >> "$native_log" 2>&1; then
         cat "$native_log" >&2
         die "packaged blood test failed"
     fi
-    if ! (cd "$work/project/hello" && env -i PATH="$path" HOME="$work/home" TMPDIR="$work/tmp" "$work/blood" build hello.main -o hello) >> "$native_log" 2>&1; then
+    if ! (cd "$work/project/hello" && "$@" "$work/blood" build hello.main -o hello) >> "$native_log" 2>&1; then
         cat "$native_log" >&2
         die "packaged blood build hello.main failed"
     fi

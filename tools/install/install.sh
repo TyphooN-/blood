@@ -6,6 +6,7 @@
 #   bin/blood -> ../default/blood
 #   bin/blood-dev -> ../default/blood-dev   (when present in the archive)
 #   toolchains/v<ver>/{blood, blood-dev, std-store/, ...}
+#   toolchains/v<ver>-baseline/ for local Linux x86-64 baseline archives
 #
 # Features:
 #   - Verifies SHA-256 against SHA256SUMS.txt fail-closed before extracting any bytes.
@@ -37,8 +38,10 @@ usage: install.sh [options]
   --repo OWNER/REPO  GitHub release repository (default: BLOOD_TOOLCHAIN_REPO, BLOOD_RELEASE_REPO, or anomalyco/blood)
   --root DIR         Toolchain root directory (default: BLOOD_HOME or $HOME/.blood; note: `blood` auto-dispatch reads $HOME/.blood)
   --archive FILE     Install from a local .tar.gz archive instead of downloading (max 512 MiB)
+                     On Linux x86-64 keep the -linux-x86_64-baseline.tar.gz name for a baseline build.
+                     This installs alongside v<ver> in v<ver>-baseline.
   --checksums FILE   Local SHA256SUMS.txt to verify --archive against (max 1 MiB)
-  --no-default       Install into toolchains/v<ver> without updating default/bin symlinks
+  --no-default       Install without updating default/bin symlinks
   -h, --help         Show this help
 EOF
 }
@@ -490,9 +493,16 @@ main() {
   is_semver "$ver" || die "invalid version '$ver': expected X.Y.Z (e.g. 0.1.0)"
 
   host=$(detect_host)
+  slot="v$ver"
+  # Keep local baseline builds out of the v3 dispatcher's version slot, even for
+  # the same --repo. Online downloads continue to use the standard host name.
+  if [ "$host" = linux-x86_64 ] && [ "${local_archive##*/}" = "blood-$ver-linux-x86_64-baseline.tar.gz" ]; then
+    host=linux-x86_64-baseline
+    slot="v$ver-baseline"
+  fi
   system_os=$(run_system_cmd uname -s) || die "failed to detect host operating system"
   archive_name="blood-$ver-$host.tar.gz"
-  target_dir="$root/toolchains/v$ver"
+  target_dir="$root/toolchains/$slot"
 
   work_tmp=""
   work_tmp_ready=0
@@ -742,7 +752,7 @@ main() {
     if [ "$has_dev" -eq 1 ]; then
       swap_symlink "../default/blood-dev" "$root/bin/blood-dev"
     fi
-    swap_symlink "toolchains/v$ver" "$root/default"
+    swap_symlink "toolchains/$slot" "$root/default"
     if [ "$has_dev" -eq 0 ] && [ -L "$root/bin/blood-dev" ]; then
       rm -f "$root/bin/blood-dev"
     fi
@@ -773,6 +783,10 @@ main() {
     fi
   fi
 
+  if [ "$host" = linux-x86_64-baseline ]; then
+    say 'For older CPUs, keep this compiler and target baseline x86-64 for tests and programs:'
+    say '  export BLOOD_TOOLCHAIN=local BLOOD_CPU=x86-64'
+  fi
   if [ "$set_default" -eq 1 ]; then
     if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/blood" ] &&
       [ ! -L "$HOME/.local/bin/blood" ]; then

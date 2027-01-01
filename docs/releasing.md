@@ -101,17 +101,17 @@ it.
 - The Linux and macOS archives hold `blood`, `blood-dev`, a sealed `std-store/`, `share/`, the README and
   the licenses. The Windows ZIP has `blood.exe` and `bdev.exe` in `bin/`, `std-store/` and the shared files in
   `share/blood/`, and the README, licenses, `uninstall.ps1` and `.blood-proof-mtimes` at its root.
-- `std-store/` is sealed against one exact binary, so strip and sign `blood` first.
-- The compiler trusts the bundled proof of `std` by its file times; if those are lost, a user's first check
-  verifies `std` again. Tar archives keep them with the pax format, and the Windows ZIP lists them in
-  `.blood-proof-mtimes`. `tools/check-packaged-std.sh` tests this in an empty home directory.
-- Linux and macOS archives keep `std-store/` sealed (`0444`/`0555` files, `0755` dirs); plain `rm -rf` removes it.
-- The compiler pinned in `.github/release/seed.json` builds the new one from only the packages in
-  `tools/bootstrap-members.txt`, so other packages can't break that step. The archive and its checks also
-  use `apps/bdev`, `pkg/tar`, `pkg/toml` and `pkg/tls`, so those four can still stop a release.
+- Strip and sign `blood` before sealing `std-store/` against those exact bytes.
+- Preserve proof mtimes (pax on Unix, `.blood-proof-mtimes` in the Windows ZIP) or the first check
+  re-verifies `std`. `tools/check-packaged-std.sh` checks this in an empty home.
+- Linux and macOS seal `std-store/` (`0444`/`0555` files, `0755` dirs); `rm -rf` works.
+- The seed in `.github/release/seed.json` builds the compiler from only the packages in
+  `tools/bootstrap-members.txt`. Packaging and checks also need `apps/bdev`, `pkg/tar`, `pkg/toml` and `pkg/tls`.
 - `blood-dev release-check --strict` must pass on every archive.
-- `tools/build-linux-compiler-release.sh` documents the Linux build. It links against glibc 2.28,
-  so `blood` needs no symbol newer than 2.27.
+- `tools/build-linux-compiler-release.sh` links against glibc 2.28 (symbol ceiling 2.27).
+  For CPUs below x86-64-v3, build locally with `--target linux-x86_64-baseline` and use
+  `tools/install/install.sh --archive` with the original filename. Export `BLOOD_TOOLCHAIN=local`
+  and `BLOOD_CPU=x86-64` for tests and programs.
 
 On Linux, glibc 2.28 or earlier lacks `posix_spawn_file_actions_addchdir_np`: `std.sys.Command`
 starts a child in another directory via `fork`, `chdir`, and `execve`; direct `std.sys.actions_dir`

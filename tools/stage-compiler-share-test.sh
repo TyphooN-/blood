@@ -3326,7 +3326,7 @@ if [ "${STUB_READELF_FAIL:-}" = "$1" ]; then
     exit 1
 fi
 case $1 in
-    -n) printf 'x86-64-v3\n' ;;
+    -n) printf '%s\n' "${STUB_READELF_ISA-x86-64-v3}" ;;
     -d) [ "${STUB_READELF_RELR:-0}" = 1 ] && printf ' 0x0000000000000024 (RELR)\n' ;;
     -V) ;;
 esac
@@ -3334,14 +3334,25 @@ exit 0
 EOF
 chmod +x "$blcr_dir/bin/readelf" || exit 2
 {
-    printf 'set -eu\nwork=$1\ncross=0\nkeep=0\n' &&
+    printf 'set -eu\nwork=$1\ntarget=${2-linux-x86_64}\nkeep=0\n' &&
     sed -n '/^die() {$/,/^}$/p' "$blcr" &&
+    sed -n '/^case \$target in$/,/^esac$/p' "$blcr" &&
     sed -n '/^check_probe_no_relr() {$/,/^}$/p' "$blcr" &&
     sed -n '/^check_sysroot_probe_elf() {$/,/^}$/p' "$blcr" &&
     printf 'check_sysroot_probe_elf\n'
 } > "$blcr_dir/run.sh" || exit 2
 run_ok "build-linux-compiler-release probe ELF check accepts clean probe" \
     env PATH="$blcr_dir/bin:$PATH" sh "$blcr_dir/run.sh" "$blcr_dir/w"
+run_bad "the v3 compiler still requires its ISA note" \
+    env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA='' sh "$blcr_dir/run.sh" "$blcr_dir/w"
+for isa in '' 'x86-64-baseline'; do
+    run_ok "baseline compiler accepts probe ISA '${isa:-absent}'" \
+        env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA="$isa" sh "$blcr_dir/run.sh" "$blcr_dir/w" linux-x86_64-baseline
+done
+for isa in x86-64-v2 x86-64-v3 x86-64-v4; do
+    run_bad "baseline compiler rejects probe requiring $isa" \
+        env PATH="$blcr_dir/bin:$PATH" STUB_READELF_ISA="x86-64-baseline, $isa" sh "$blcr_dir/run.sh" "$blcr_dir/w" linux-x86_64-baseline
+done
 for flag in -n -d -V; do
     _pr_rc=0
     env PATH="$blcr_dir/bin:$PATH" STUB_READELF_FAIL="$flag" sh "$blcr_dir/run.sh" "$blcr_dir/w" >"$last_out" 2>"$last_err" || _pr_rc=$?

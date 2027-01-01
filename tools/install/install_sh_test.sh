@@ -128,6 +128,27 @@ HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --root "$tmp/custom" --archiv
 [ -x "$tmp/custom/toolchains/v0.0.99/blood" ] || { echo "FAIL: missing custom install" >&2; exit 1; }
 [ ! -e "$tmp/custom/default" ] || { echo "FAIL: --no-default created default link" >&2; exit 1; }
 
+# A locally built x86-64 baseline uses its own checksum, never the regular v3 entry.
+if [ "$host" = linux-x86_64 ]; then
+  baseline="$tmp/blood-0.0.99-linux-x86_64-baseline.tar.gz"
+  tar -czf "$baseline" -C "$tmp/p99" blood std-store
+  baseline_sha=$(sha_of "$baseline")
+  printf '%s  %s\n' "$baseline_sha" "${arch99##*/}" > "$tmp/REGULARSUMS.txt"
+  if HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --root "$tmp/base" --archive "$baseline" --checksums "$tmp/REGULARSUMS.txt" >/dev/null 2>&1; then
+    echo "FAIL: baseline accepted the regular x86-64 checksum entry" >&2; exit 1
+  fi
+  # Switching the default must not reuse or overwrite a different ISA at the same version.
+  printf '%s  %s\n' "$baseline_sha" "${baseline##*/}" > "$tmp/BASESUMS.txt"
+  HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --root "$tmp/base" --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt" >/dev/null
+  baseline_out=$(HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --root "$tmp/base" --archive "$baseline" --checksums "$tmp/BASESUMS.txt")
+  [ "$("$tmp/base/bin/blood" --version)" = 'blood 0.0.99' ] || { echo "FAIL: baseline did not install" >&2; exit 1; }
+  [ "$(cat "$tmp/base/default/.archive-sha256")" = "$baseline_sha" ] || { echo "FAIL: reused v3 for baseline" >&2; exit 1; }
+  printf '%s\n' "$baseline_out" | grep -q 'BLOOD_CPU=x86-64' || { echo "FAIL: missing baseline codegen hint" >&2; exit 1; }
+  HOME="$fake_home" sh "$INSTALLER" --version 0.0.99 --root "$tmp/base" --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt" >/dev/null
+  [ "$(cat "$tmp/base/default/.archive-sha256")" = "$sha99" ] || { echo "FAIL: reused baseline for v3" >&2; exit 1; }
+  [ "$(cat "$tmp/base/toolchains/v0.0.99-baseline/.archive-sha256")" = "$baseline_sha" ] || { echo "FAIL: replaced baseline" >&2; exit 1; }
+fi
+
 # 7. BLOOD_HOME=$HOME/.local refuses to overwrite existing non-symlink blood binary
 if HOME="$fake_home" BLOOD_HOME="$fake_home/.local" sh "$INSTALLER" --version 0.0.99 --archive "$arch99" --checksums "$tmp/SHA256SUMS.txt" >/dev/null 2>&1; then
   echo "FAIL: overwrote non-symlink blood binary when BLOOD_HOME=~/.local" >&2; exit 1

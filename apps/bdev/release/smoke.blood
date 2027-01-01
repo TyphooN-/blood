@@ -5,6 +5,7 @@ namespace bdev
 priv const RELEASE_SMOKE_PROG: str = "blood-dev release-smoke"
 priv const RELEASE_SMOKE_MIN_CLANG: u64 = 16u64
 priv const RELEASE_SMOKE_MIN_PATH: str = "/usr/bin:/bin"
+priv const RELEASE_SMOKE_BASELINE_SUFFIX: str = "-linux-x86_64-baseline.tar.gz"
 priv const RELEASE_SMOKE_DOCS: [str; 4] = ["LICENSE", "README.md", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"]
 priv const RELEASE_SMOKE_CLANG_NAMES: [str; 9] = [
     "clang", "clang-16", "clang-17", "clang-18", "clang-19", "clang-20", "clang-21", "clang-22", "clang-23",
@@ -26,7 +27,7 @@ priv struct ReleaseSmokeRawCli {
     priv check_std: bool,
     @cli.Command(positional: true, value_name: "PATH", help: "Release .tar.gz archive, or absolute path to extracted blood with --check-std")
     priv target: std.path.OsPath,
-    @cli.Command(positional: true, value_name: "EXPECTED-VERSION", help: "Expected version (inferred from blood-<ver>-linux-{x86_64,arm64}.tar.gz when omitted)")
+    @cli.Command(positional: true, value_name: "EXPECTED-VERSION", help: "Expected version (inferred from blood-<ver>-linux-{x86_64,x86_64-baseline,arm64}.tar.gz when omitted)")
     priv expected_version: Option<str>,
 }
 
@@ -285,11 +286,11 @@ priv fn release_smoke_check_std(blood: str, caller_path: str, watch: Option<std.
     }
 }
 
-/// Infers the expected version from `blood-<ver>-linux-{x86_64,arm64}.tar.gz`; non-`blood-*.tar.gz` returns `""`.
+/// Infer the version from a Linux compiler archive; non-`blood-*.tar.gz` names return `""`.
 priv fn release_smoke_infer_version(base: str) -> Result<str, str> {
     let prefix: str = "blood-"
     if !base.starts_with(prefix) || !base.ends_with(".tar.gz") { return .Ok("") }
-    for suffix in ["-linux-x86_64.tar.gz", "-linux-arm64.tar.gz"] {
+    for suffix in ["-linux-x86_64.tar.gz", RELEASE_SMOKE_BASELINE_SUFFIX, "-linux-arm64.tar.gz"] {
         if base.len() >= prefix.len() + suffix.len() && base.ends_with(suffix) {
             let ver: str = base[prefix.len()..(base.len() - suffix.len())].clone()
             if ver.is_empty() { return .Err("cannot infer version from empty version in '$base'; pass [expected-version]") }
@@ -423,7 +424,7 @@ priv fn release_smoke_probe_line(
 }
 
 priv fn release_smoke_compile_run(
-    layout: ReleaseSmokeLayout, caller_path: str, min_env: Vec<str>, watch: Option<std.sys.SignalWatcher>,
+    layout: ReleaseSmokeLayout, archive_name: [u8], caller_path: str, min_env: Vec<str>, watch: Option<std.sys.SignalWatcher>,
 ) needs { IuRunner } fails { BenchDie } {
     let probe_out: str = bench_join(layout.tmp, "tool.out")
     let tool_env: Vec<str> = ["PATH=${caller_path}", "LC_ALL=C"]
@@ -449,6 +450,10 @@ priv fn release_smoke_compile_run(
     let native_log: str = bench_join(layout.work, "native.log")
     release_smoke_mkdir(project, 2u8, "native smoke project")?
     let native_env: Vec<str> = ["PATH=${caller_path}", "HOME=${layout.home}", "TMPDIR=${layout.tmp}"]
+    // The compiler defaults to v3 output even when the compiler itself targets baseline.
+    if std.bytes.starts_with(archive_name, b"blood-") && std.bytes.ends_with(archive_name, RELEASE_SMOKE_BASELINE_SUFFIX) {
+        native_env.push("BLOOD_CPU=x86-64")
+    }
     let steps: [(Vec<str>, str, ReleaseSmokeCapture, str); 3] = [
         ([layout.blood_bin.clone(), "new", "hello"], project, .Merged, "packaged blood new hello failed"),
         ([layout.blood_bin.clone(), "test"], hello_dir.clone(), .MergedAppend, "packaged blood test failed"),
@@ -543,6 +548,6 @@ priv fn release_smoke_archive(
     }
     if compile_run {
         let layout: ReleaseSmokeLayout = ReleaseSmokeLayout { work, home, tmp, blood_bin }
-        release_smoke_compile_run(layout, caller_path, min_env, watch)?
+        release_smoke_compile_run(layout, base_raw, caller_path, min_env, watch)?
     }
 }
